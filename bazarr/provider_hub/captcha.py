@@ -11,6 +11,7 @@ carry an account detail, goes to the host log only.
 from __future__ import annotations
 
 import logging
+import re
 import threading
 import time
 from urllib.parse import urlsplit
@@ -22,10 +23,17 @@ _PITCHERS = {
     "anti-captcha": "AntiCaptchaProxyLess",
     "death-by-captcha": "DeathByCaptchaProxyLess",
     "captchaai": "CaptchaAIProxyLess",
+    "2captcha": "TwoCaptchaProxyLess",
 }
 
 MAX_SITE_KEY_CHARS = 512
 MAX_SITE_URL_CHARS = 2048
+# reCAPTCHA v3 is score based: the site names an action and the token must clear its threshold.
+# reCAPTCHA allows letters, digits, slashes and underscores in an action name.
+_ACTION_RE = re.compile(r"^[A-Za-z0-9_/]{1,100}$")
+DEFAULT_V3_ACTION = "verify"
+DEFAULT_V3_MIN_SCORE = 0.3
+MIN_SCORE_RANGE = (0.1, 0.9)
 # Every solve is paid for. At most this many run at once, across all plugins, and one that
 # cannot start within the wait is refused rather than queued behind a stuck vendor.
 MAX_CONCURRENT_SOLVES = 2
@@ -75,6 +83,8 @@ def vendor_credentials(settings=None) -> tuple[str, str] | tuple[None, None]:
         key = f"{username}:{password}" if username and password else ""
     elif vendor == "captchaai":
         key = _field(_section(settings, "captchaai"), "captchaai_key")
+    elif vendor == "2captcha":
+        key = _field(_section(settings, "twocaptcha"), "twocaptcha_key")
     else:
         return None, None
     return (_PITCHERS[vendor], key) if key else (None, None)
@@ -88,7 +98,8 @@ def configured_vendor(settings=None) -> str | None:
     return next(vendor for vendor, name in _PITCHERS.items() if name == pitcher)
 
 
-def _checked_request(payload) -> tuple[str, str, bool]:
+def _checked_request(payload) -> tuple[str, str, dict]:
+    """The site key, the site address and the pitcher options of a well formed request."""
     if not isinstance(payload, dict) or payload.get("type") != "recaptcha":
         raise CaptchaCallError("unsupported", "Only reCAPTCHA tokens can be solved here.")
     site_key, site_url, invisible = payload.get("site_key"), payload.get("site_url"), payload.get("invisible", False)
@@ -105,7 +116,21 @@ def _checked_request(payload) -> tuple[str, str, bool]:
         raise CaptchaCallError("invalid", "site_url must be an http or https address.")
     if not isinstance(invisible, bool):
         raise CaptchaCallError("invalid", "invisible must be true or false.")
-    return site_key.strip(), site_url, invisible
+    version = payload.get("version", "v2")
+    if version == "v2":
+        return site_key.strip(), site_url, {"is_invisible": invisible}
+    if version != "v3":
+        raise CaptchaCallError("invalid", "version must be v2 or v3.")
+    action = payload.get("action")
+    action = DEFAULT_V3_ACTION if action is None else action
+    if not isinstance(action, str) or not _ACTION_RE.match(action):
+        raise CaptchaCallError("invalid", "action must be a reCAPTCHA action name.")
+    min_score = payload.get("min_score")
+    min_score = DEFAULT_V3_MIN_SCORE if min_score is None else min_score
+    if (isinstance(min_score, bool) or not isinstance(min_score, (int, float))
+            or not MIN_SCORE_RANGE[0] <= min_score <= MIN_SCORE_RANGE[1]):
+        raise CaptchaCallError("invalid", "min_score must be a number from 0.1 to 0.9.")
+    return site_key.strip(), site_url, {"version": "v3", "action": action, "min_score": float(min_score)}
 
 
 def _take_slot(deadline: float, cancelled: threading.Event) -> None:
@@ -123,6 +148,9 @@ def solve_call(payload, timeout: float, cancelled: threading.Event | None = None
                allowed=None) -> dict:
     """Answer one worker call: the reCAPTCHA response token for a site, as ``{"response": token}``.
 
+    A reCAPTCHA v2 by default; ``"version": "v3"`` asks for a v3 token, with the site's ``action`` and the
+    ``min_score`` it must clear (the vendors' own defaults when left out).
+
     ``timeout`` is what is left of the request, and ``cancelled`` is set when the request ends. The solve
     gets both: past the deadline, or once cancelled, it creates no new task (so nothing more is charged),
     its waits end, and a token that arrives late is dropped. ``allowed``, when given, is asked before every
@@ -139,7 +167,7 @@ def solve_call(payload, timeout: float, cancelled: threading.Event | None = None
         if allowed is not None and not allowed():
             raise CaptchaCallError("denied", "This plugin may not use the captcha service.")
 
-    site_key, site_url, invisible = _checked_request(payload)
+    site_key, site_url, options = _checked_request(payload)
     check_allowed()
     pitcher_name, key = vendor_credentials(settings)
     if pitcher_name is None:
@@ -156,8 +184,8 @@ def solve_call(payload, timeout: float, cancelled: threading.Event | None = None
 
             check_allowed()
             pitcher = pitchers.get_pitcher(pitcher_name)(
-                "provider-hub", site_url, site_key, client_key=key, is_invisible=invisible,
-                deadline=deadline, cancel=cancelled)
+                "provider-hub", site_url, site_key, client_key=key, deadline=deadline, cancel=cancelled,
+                **options)
             outcome["token"] = pitcher.throw()
         except BaseException as error:  # reported below, never raised on this thread
             outcome["error"] = error

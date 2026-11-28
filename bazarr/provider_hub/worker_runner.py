@@ -121,10 +121,19 @@ def _install_host_module():
     module.granted = _granted
     module.call = _host_call
 
-    def solve_recaptcha(site_key, site_url, invisible=False):
-        """A reCAPTCHA response token from the captcha service the user set up in Bazarr+."""
-        answer = _host_call("host.captcha.v1", {
-            "type": "recaptcha", "site_key": site_key, "site_url": site_url, "invisible": bool(invisible)})
+    def solve_recaptcha(site_key, site_url, invisible=False, version="v2", action=None, min_score=None):
+        """A reCAPTCHA response token from the captcha service the user set up in Bazarr+.
+
+        ``version="v3"`` asks for a reCAPTCHA v3 token, for the site's ``action`` and with a score of at least
+        ``min_score``; the host uses the vendors' defaults for either when it is left out."""
+        payload = {"type": "recaptcha", "site_key": site_key, "site_url": site_url, "invisible": bool(invisible)}
+        if version != "v2":
+            payload["version"] = version
+            if action is not None:
+                payload["action"] = action
+            if min_score is not None:
+                payload["min_score"] = min_score
+        answer = _host_call("host.captcha.v1", payload)
         return answer.get("response")
 
     module.solve_recaptcha = solve_recaptcha

@@ -135,10 +135,13 @@ class TestBindings:
 
 class FakePitcher:
     calls = []
+    options = []
     result = "token-123"
 
     def __init__(self, website_name, website_url, website_key, tries=3, client_key=None, *args, **kwargs):
         FakePitcher.calls.append((website_url, website_key, client_key, kwargs.get("is_invisible")))
+        FakePitcher.options.append({name: kwargs[name] for name in ("version", "action", "min_score")
+                                    if name in kwargs})
 
     def throw(self):
         if isinstance(FakePitcher.result, Exception):
@@ -151,6 +154,7 @@ def fake_vendor(monkeypatch):
     from subliminal_patch import pitcher
 
     FakePitcher.calls = []
+    FakePitcher.options = []
     FakePitcher.result = "token-123"
     seen = []
 
@@ -172,6 +176,8 @@ class TestSolver:
             "AntiCaptchaProxyLess", "a")
         assert captcha.vendor_credentials(_settings("captchaai", captchaai={"captchaai_key": "c"})) == (
             "CaptchaAIProxyLess", "c")
+        assert captcha.vendor_credentials(_settings("2captcha", twocaptcha={"twocaptcha_key": "t"})) == (
+            "TwoCaptchaProxyLess", "t")
         # The account is user then password, in that order, whatever they are.
         assert captcha.vendor_credentials(_settings(
             "death-by-captcha", deathbycaptcha={"username": "zed", "password": "abc"})) == (
@@ -181,6 +187,7 @@ class TestSolver:
         _settings(None),
         _settings("anti-captcha", anticaptcha={"anti_captcha_key": ""}),
         _settings("death-by-captcha", deathbycaptcha={"username": "u", "password": ""}),
+        _settings("2captcha", twocaptcha={"twocaptcha_key": ""}),
         _settings("unknown", anticaptcha={"anti_captcha_key": "a"}),
     ])
     def test_no_usable_choice_means_no_vendor(self, settings):
@@ -200,6 +207,12 @@ class TestSolver:
         ({**RECAPTCHA, "site_url": "ftp://example.test"}, "invalid"),
         ({**RECAPTCHA, "site_url": 5}, "invalid"),
         ({**RECAPTCHA, "invisible": "yes"}, "invalid"),
+        ({**RECAPTCHA, "version": "v4"}, "invalid"),
+        ({**RECAPTCHA, "version": "v3", "action": "log in"}, "invalid"),
+        ({**RECAPTCHA, "version": "v3", "action": 5}, "invalid"),
+        ({**RECAPTCHA, "version": "v3", "min_score": 0.95}, "invalid"),
+        ({**RECAPTCHA, "version": "v3", "min_score": True}, "invalid"),
+        ({**RECAPTCHA, "version": "v3", "min_score": "0.5"}, "invalid"),
     ])
     def test_a_malformed_request_is_refused_before_any_vendor_is_asked(self, fake_vendor, payload, code):
         settings = _settings("anti-captcha", anticaptcha={"anti_captcha_key": "k"})
@@ -207,6 +220,23 @@ class TestSolver:
             captcha.solve_call(payload, 30, settings=settings)
         assert raised.value.code == code
         assert fake_vendor.calls == []
+
+    def test_a_v2_solve_asks_the_vendor_for_a_v2_token(self, fake_vendor):
+        settings = _settings("2captcha", twocaptcha={"twocaptcha_key": "k"})
+        captcha.solve_call(dict(RECAPTCHA), 30, settings=settings)
+        assert fake_vendor.seen == ["TwoCaptchaProxyLess"]
+        assert fake_vendor.options == [{}]
+
+    def test_a_v3_solve_passes_the_action_and_the_score_on(self, fake_vendor):
+        settings = _settings("anti-captcha", anticaptcha={"anti_captcha_key": "k"})
+        payload = {**RECAPTCHA, "version": "v3", "action": "login/submit", "min_score": 0.7}
+        assert captcha.solve_call(payload, 30, settings=settings) == {"response": "token-123"}
+        assert fake_vendor.options == [{"version": "v3", "action": "login/submit", "min_score": 0.7}]
+
+    def test_a_v3_solve_without_an_action_or_a_score_uses_the_vendor_defaults(self, fake_vendor):
+        settings = _settings("anti-captcha", anticaptcha={"anti_captcha_key": "k"})
+        captcha.solve_call({**RECAPTCHA, "version": "v3"}, 30, settings=settings)
+        assert fake_vendor.options == [{"version": "v3", "action": "verify", "min_score": 0.3}]
 
     def test_without_a_service_set_up_the_answer_is_unavailable(self, fake_vendor):
         with pytest.raises(captcha.CaptchaCallError) as raised:
