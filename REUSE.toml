@@ -445,6 +445,7 @@ path = [
     "frontend/src/components/PluginMediaActionsMenu.tsx",
     "frontend/src/components/PluginMediaPanels.module.scss",
     "frontend/src/components/PluginMediaPanels.tsx",
+    "frontend/src/components/PluginMediaPanelsModal.module.scss",
     "frontend/src/components/PluginMediaPanelsModal.tsx",
     "frontend/src/components/PluginSlotIcons.ts",
     "frontend/src/components/TranslatorStatus.module.css",
