@@ -1,8 +1,8 @@
 {
-  "generated": "2026-11-04T12:11:40Z",
-  "stars": 135,
-  "forks": 21,
-  "release": "v2.7.2",
-  "providers": 71,
+  "generated": "2026-12-30T09:12:36Z",
+  "stars": 0,
+  "forks": 0,
+  "release": "{\"message\":\"Not Found\",\"documentation_url\":\"https://docs.github.com/rest/releases/releases#get-the-latest-release\",\"status\":\"404\"}",
+  "providers": 75,
   "votes": {}
 }
